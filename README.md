@@ -303,9 +303,9 @@ Generated newsletters are self-contained HTML files with:
 
 1. Merge the workflow to `main` and make sure Actions are enabled for the repo (Settings → Actions → General).
 2. Add repository secrets (Settings → Secrets and variables → Actions):
-   - Required: `REFRESH_TOKEN`, `FIREBASE_API_KEY`, `ANTHROPIC_API_KEY`, `SMTP_PASSWORD`, and `SMTP_USER` (or `SENDER_EMAIL`)
+   - Required: `REFRESH_TOKEN`, `FIREBASE_API_KEY`, `ANTHROPIC_API_KEY`, `SMTP_PASSWORD`, and `SENDER_EMAIL` (required; `SMTP_USER` optional)
    - Recipient (at least one): `FIZZ_RECIPIENT` (single address) or `FIZZ_MAILING_LIST` (one address per line)
-   - Optional: `FIZZ_API_BASE`, `COMMUNITY`, `ANTHROPIC_BASE_URL`, `SMTP_HOST`, `SMTP_PORT`, `SENDER_EMAIL`, `SENDER_NAME`, `TEST_EMAIL_RECIPIENT`
+   - Optional: `FIZZ_API_BASE`, `COMMUNITY`, `ANTHROPIC_BASE_URL`, `SMTP_HOST`, `SMTP_PORT`, `SENDER_NAME`, `TEST_EMAIL_RECIPIENT`
 3. Test with a manual **Run workflow** before relying on the schedule.
 
 No secrets are stored in the repo — the workflow only references GitHub Secrets by name.
