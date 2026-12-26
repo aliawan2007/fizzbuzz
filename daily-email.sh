@@ -218,7 +218,7 @@ interactive_mode() {
     if ask_yn "Send the email to the full mailing list ($recipient_count recipients)?"; then
       log "Sending to mailing list..."
       cd "$PROJECT_DIR/email"
-      run python3 send.py --file "$LATEST_EMAIL"
+      run python3 send.py --list --file "$LATEST_EMAIL"
       log "Mailing list send complete."
     else
       log "Skipped mailing list send."
@@ -250,7 +250,7 @@ auto_mode() {
 
   local missing=()
   local var
-  for var in REFRESH_TOKEN FIREBASE_API_KEY ANTHROPIC_API_KEY SMTP_PASSWORD; do
+  for var in REFRESH_TOKEN FIREBASE_API_KEY ANTHROPIC_API_KEY SMTP_PASSWORD SENDER_EMAIL; do
     if [ -z "${!var:-}" ]; then missing+=("$var"); fi
   done
   if [ -z "${SMTP_USER:-}" ] && [ -z "${SENDER_EMAIL:-}" ]; then
@@ -322,7 +322,7 @@ auto_mode() {
   echo "────────────────────────────────────────────────────────"
   if [ -s "$mailing_list" ]; then
     log "Sending to mailing list..."
-    run python3 send.py --list "$mailing_list" --file "$latest_email"
+    run python3 send.py --list-file "$mailing_list" --file "$latest_email"
     log "Mailing list send complete."
   else
     log "Sending to $recipient..."
