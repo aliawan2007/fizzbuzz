@@ -36,15 +36,14 @@ ask_yn() {
     read -r answer
     echo "$answer" >> "$LOG_FILE"
     case "$answer" in
-      [Yy]|[Yy][Ee][Ss]) return 0 ;;
-      [Nn]|[Nn][Oo]|"") return 1 ;;
-      *) echo "Please answer y or n." ;;
+      [Yy]|[Yy]es) return 0 ;;
+      [Nn]|[Nn]o|"") return 1 ;;
+      *) echo "Please enter y or n." | tee -a "$LOG_FILE" ;;
     esac
   done
 }
 
-# ── Environment ──────────────────────────────────────────────────────────────
-# Load .env if present (simple KEY=VALUE, no quoting tricks)
+# ── Load .env ────────────────────────────────────────────────────────────────
 if [ -f "$PROJECT_DIR/.env" ]; then
   set -a
   # shellcheck disable=SC1091
@@ -52,122 +51,183 @@ if [ -f "$PROJECT_DIR/.env" ]; then
   set +a
 fi
 
-TEST_EMAIL_RECIPIENT="${TEST_EMAIL_RECIPIENT:-}"
+TEST_EMAIL="${TEST_EMAIL_RECIPIENT:-}"
 
-# ── CLI ──────────────────────────────────────────────────────────────────────
+# ── Parse arguments ──────────────────────────────────────────────────────────
 MODE="interactive"
-case "${1:-}" in
-  --auto) MODE="auto" ;;
-  --help|-h)
-    echo "Usage: $0 [--auto]"
-    echo "  (no flag)   Interactive mode: prompts for choices and confirmations"
-    echo "  --auto      Unattended mode: no prompts, for cron / GitHub Actions"
-    exit 0
-    ;;
-  "") ;;
-  *)
-    echo "Unknown argument: $1" >&2
-    echo "Usage: $0 [--auto]" >&2
-    exit 2
-    ;;
-esac
+for arg in "$@"; do
+  case "$arg" in
+    --auto) MODE="auto" ;;
+    --help|-h)
+      echo "Usage: daily-email.sh [--auto]"
+      echo ""
+      echo "  (default)   Interactive mode — walk through each step with prompts"
+      echo "  --auto      Automatic mode (unattended, for cron / GitHub Actions)"
+      exit 0
+      ;;
+  esac
+done
 
 # ══════════════════════════════════════════════════════════════════════════════
 # INTERACTIVE MODE
 # ══════════════════════════════════════════════════════════════════════════════
 interactive_mode() {
   log "=== FizzBuzz Daily Email — Interactive Mode ==="
-  log "Project: $PROJECT_DIR"
+  log "Log file: $LOG_FILE"
+  echo ""
 
-  # Step 1: Scrape
-  log "STEP 1/5: Scraping Fizz..."
-  echo ""
-  echo "  Which feed do you want to scrape?"
-  echo "    1) For You (personalized)"
-  echo "    2) Top — This Week (default)"
-  echo "    3) Top — Today"
-  echo "    4) Top — This Month"
-  echo "    5) Top — All Time"
-  echo "    6) New (chronological)"
-  echo ""
-  local feed_choice feed_arg
-  echo -n "  Choice [1-6, default 2]: "
-  read -r feed_choice
-  feed_choice="${feed_choice:-2}"
-  case "$feed_choice" in
-    1) feed_arg="for_you" ;;
-    2) feed_arg="home_top_week" ;;
-    3) feed_arg="home_top_day" ;;
-    4) feed_arg="home_top_month" ;;
-    5) feed_arg="home_top_all" ;;
-    6) feed_arg="new" ;;
+  # ── Step 1: Scrape ───────────────────────────────────────────────────────
+  echo "STEP 1/5: Scrape posts (all scrapers merge into data/posts-db.json)"
+  echo "  [1] crawl.mjs      — graph crawler (slower, more thorough)"
+  echo "  [2] top-feed.mjs   — top weekly feed (fast, curated)"
+  echo "  [3] both"
+  echo "  [s] skip"
+  echo -n "  Choice [2]: " | tee -a "$LOG_FILE"
+  read -r scrape_choice
+  echo "$scrape_choice" >> "$LOG_FILE"
+  scrape_choice="${scrape_choice:-2}"
+
+  cd "$PROJECT_DIR/scraping"
+  case "$scrape_choice" in
+    1)
+      echo "────────────────────────────────────────────────────────"
+      run node crawl.mjs --recent-hops 2
+      log "Crawl complete."
+      ;;
+    2)
+      echo "────────────────────────────────────────────────────────"
+      run node top-feed.mjs --feed home_top_week
+      log "Top feed scrape complete."
+      ;;
+    3)
+      echo "────────────────────────────────────────────────────────"
+      run node top-feed.mjs --feed home_top_week
+      log "Top feed scrape complete."
+      echo "────────────────────────────────────────────────────────"
+      run node crawl.mjs --recent-hops 2
+      log "Crawl complete."
+      ;;
+    [sS])
+      log "Skipped scrape step."
+      ;;
     *)
-      log "Invalid choice '$feed_choice', defaulting to Top — This Week."
-      feed_arg="home_top_week"
+      log "Unknown choice '$scrape_choice', skipping."
       ;;
   esac
-  log "Scraping feed: $feed_arg"
-  cd "$PROJECT_DIR/scraping"
-  run node top-feed.mjs --feed "$feed_arg"
+  echo ""
 
-  # Step 2: Sanitize
-  log "STEP 2/5: Sanitizing data..."
-  cd "$PROJECT_DIR/email"
-  run python3 sanitize.py
-
-  # Step 3: Generate raw email
-  log "STEP 3/5: Generating email content..."
-  run python3 generate-email.py
-
-  # Step 4: Assemble
-  log "STEP 4/5: Assembling email..."
-  local latest_raw
-  latest_raw=$(ls -t "$PROJECT_DIR"/email/output/fizz_raw_*.html 2>/dev/null | head -1 || true)
-  if [ -z "$latest_raw" ]; then
-    log "ERROR: No fizz_raw_*.html found in email/output/"
-    exit 1
-  fi
-  log "Latest raw file: $latest_raw"
-  run python3 assemble.py --file "$latest_raw"
-
-  local latest_email
-  latest_email=$(ls -t "$PROJECT_DIR"/email/output/fizz_email_*.html 2>/dev/null | head -1 || true)
-  if [ -z "$latest_email" ]; then
-    log "ERROR: No fizz_email_*.html found in email/output/"
-    exit 1
-  fi
-  log "Assembled email: $latest_email"
-
-  # Step 5: Send
-  log "STEP 5/5: Sending email..."
-  if [ -z "$TEST_EMAIL_RECIPIENT" ]; then
-    echo -n "  Test recipient email: "
-    read -r TEST_EMAIL_RECIPIENT
-  fi
-  if ask_yn "  Send test email to $TEST_EMAIL_RECIPIENT?"; then
-    run python3 send.py --to "$TEST_EMAIL_RECIPIENT" --file "$latest_email"
-    log "Test email sent."
-  else
-    log "Skipped test email."
-  fi
-
-  local mailing_list="$PROJECT_DIR/.mailing_list"
-  if [ -f "$mailing_list" ] && [ -s "$mailing_list" ]; then
-    local count
-    count=$(grep -cve '^\s*$' "$mailing_list" || true)
+  # ── Step 2: Sanitize ─────────────────────────────────────────────────────
+  if ask_yn "STEP 2/5: Sanitize crawl data to CSV?"; then
+    echo "────────────────────────────────────────────────────────"
+    cd "$PROJECT_DIR/email"
+    run python3 sanitize.py
+    log "Sanitize complete."
     echo ""
-    log "Mailing list found: $count recipient(s) in .mailing_list"
-    if ask_yn "  Send to the full mailing list ($count recipients)?"; then
-      run python3 send.py --file "$latest_email"
-      log "Sent to mailing list."
+
+    # Show head of CSV so the user can verify
+    CSV_FILE="$PROJECT_DIR/data/crawl-results-new.csv"
+    if [ -f "$CSV_FILE" ]; then
+      log "Preview of sanitized CSV (first 10 lines):"
+      echo "────────────────────────────────────────────────────────"
+      head -n 10 "$CSV_FILE" | tee -a "$LOG_FILE"
+      echo ""
+      local line_count
+      line_count=$(wc -l < "$CSV_FILE" | tr -d ' ')
+      log "Total rows in CSV: $line_count"
+    fi
+  else
+    log "Skipped sanitize step."
+  fi
+  echo ""
+
+  # ── Step 3: Generate (analysis → image annotation → writing) ────────────
+  if ask_yn "STEP 3/5: Generate newsletter (analysis + images + writing)?"; then
+    echo "────────────────────────────────────────────────────────"
+    cd "$PROJECT_DIR/email"
+    run python3 generate-email.py
+    log "AI generation complete."
+  else
+    log "Skipped generation."
+  fi
+  echo ""
+
+  # Find the latest raw output
+  LATEST_RAW=$(ls -t "$PROJECT_DIR/email/output"/fizz_raw_*.html 2>/dev/null | head -1)
+  if [ -z "$LATEST_RAW" ]; then
+    log "ERROR: No raw output found in email/output/"
+    exit 1
+  fi
+  log "Raw output: $(basename "$LATEST_RAW")"
+
+  # Show a quick summary of what the model produced
+  echo "────────────────────────────────────────────────────────"
+  local img_count
+  img_count=$(grep -oc 'fb-image\|mj-image\|<img' "$LATEST_RAW" 2>/dev/null || echo "0")
+  log "Images found in raw output: $img_count"
+  echo ""
+
+  # ── Step 4: Assemble email ────────────────────────────────────────────
+  if ask_yn "STEP 4/5: Assemble raw output into email template?"; then
+    echo "────────────────────────────────────────────────────────"
+    cd "$PROJECT_DIR/email"
+    run python3 assemble.py --file "$LATEST_RAW"
+    log "Assembly complete."
+  else
+    log "Skipped assembly."
+  fi
+  echo ""
+
+  # Find the latest assembled email
+  LATEST_EMAIL=$(ls -t "$PROJECT_DIR/email/output"/fizz_email_*.html 2>/dev/null | head -1)
+  if [ -z "$LATEST_EMAIL" ]; then
+    log "ERROR: No assembled email found in email/output/"
+    exit 1
+  fi
+  log "Assembled email: $(basename "$LATEST_EMAIL")"
+  echo ""
+
+  # ── Step 5: Review & Send ────────────────────────────────────────────────
+  log "STEP 5/5: Review & Send"
+  echo "────────────────────────────────────────────────────────"
+
+  # Ask to send test email
+  if [ -n "$TEST_EMAIL" ]; then
+    if ask_yn "Send a test email to $TEST_EMAIL?"; then
+      log "Sending test email to $TEST_EMAIL..."
+      cd "$PROJECT_DIR/email"
+      run python3 send.py --to "$TEST_EMAIL" --file "$LATEST_EMAIL"
+      log "Test email sent."
+      echo ""
+      echo "Check your inbox. We'll continue when you're ready."
+      echo -n "Press Enter to continue..." | tee -a "$LOG_FILE"
+      read -r
+      echo "" >> "$LOG_FILE"
+    fi
+  else
+    log "WARNING: TEST_EMAIL_RECIPIENT not set in .env — skipping test send."
+  fi
+  echo ""
+
+  # Ask to send to mailing list
+  MAILING_LIST="$PROJECT_DIR/.mailing_list"
+  if [ -f "$MAILING_LIST" ]; then
+    local recipient_count
+    recipient_count=$(grep -cv '^\s*#\|^\s*$' "$MAILING_LIST" 2>/dev/null || echo "0")
+    log "Mailing list has $recipient_count recipient(s)."
+
+    if ask_yn "Send the email to the full mailing list ($recipient_count recipients)?"; then
+      log "Sending to mailing list..."
+      cd "$PROJECT_DIR/email"
+      run python3 send.py --file "$LATEST_EMAIL"
+      log "Mailing list send complete."
     else
       log "Skipped mailing list send."
     fi
   else
-    log "No .mailing_list found (or it is empty) — skipping bulk send."
-    log "Create .mailing_list with one email address per line to enable it."
+    log "WARNING: .mailing_list not found — skipping mailing list send."
   fi
 
+  echo ""
   log "=== FizzBuzz Daily Email — Done ==="
   log "Log saved to: $LOG_FILE"
 }
@@ -185,7 +245,7 @@ interactive_mode() {
 # Exits non-zero on any failure (set -euo pipefail is already active).
 auto_mode() {
   log "=== FizzBuzz Daily Email — Auto Mode ==="
-  log "Project: $PROJECT_DIR"
+  log "Log file: $LOG_FILE"
   trap 'log "ERROR: auto mode failed (line $LINENO)."' ERR
 
   local missing=()
@@ -207,7 +267,7 @@ auto_mode() {
   if [ -n "${FIZZ_MAILING_LIST:-}" ]; then
     printf '%s\n' "$FIZZ_MAILING_LIST" > "$mailing_list"
   fi
-  local recipient="${FIZZ_RECIPIENT:-$TEST_EMAIL_RECIPIENT}"
+  local recipient="${FIZZ_RECIPIENT:-$TEST_EMAIL}"
   if [ -z "$recipient" ] && [ ! -s "$mailing_list" ]; then
     log "ERROR: no recipient configured. Set FIZZ_RECIPIENT or FIZZ_MAILING_LIST, or provide .mailing_list."
     return 1
@@ -215,52 +275,69 @@ auto_mode() {
 
   mkdir -p "$PROJECT_DIR/data" "$PROJECT_DIR/email/output" "$LOGS_DIR"
 
-  # Step 1/5: scrape (same default as interactive mode: Top — This Week).
-  log "STEP 1/5: Scraping Fizz (feed: home_top_week)..."
+  # Step 1/5: scrape (interactive default: top-feed, Top — This Week).
+  log "STEP 1/5: Scrape posts (top-feed)..."
+  echo "────────────────────────────────────────────────────────"
   cd "$PROJECT_DIR/scraping"
   run node top-feed.mjs --feed home_top_week
+  log "Top feed scrape complete."
+  echo ""
 
-  # Steps 2-5 run from email/, matching interactive mode.
+  log "STEP 2/5: Sanitize crawl data to CSV..."
+  echo "────────────────────────────────────────────────────────"
   cd "$PROJECT_DIR/email"
-
-  log "STEP 2/5: Sanitizing data..."
   run python3 sanitize.py
+  log "Sanitize complete."
+  echo ""
 
-  log "STEP 3/5: Generating email content..."
+  log "STEP 3/5: Generate newsletter (analysis + images + writing)..."
+  echo "────────────────────────────────────────────────────────"
   run python3 generate-email.py
+  log "AI generation complete."
+  echo ""
 
-  log "STEP 4/5: Assembling email..."
   local latest_raw latest_email
-  latest_raw=$(ls -t "$PROJECT_DIR"/email/output/fizz_raw_*.html 2>/dev/null | head -1 || true)
+  latest_raw=$(ls -t "$PROJECT_DIR/email/output"/fizz_raw_*.html 2>/dev/null | head -1 || true)
   if [ -z "$latest_raw" ]; then
-    log "ERROR: no fizz_raw_*.html found in email/output after generation."
+    log "ERROR: No raw output found in email/output/"
     return 1
   fi
-  log "Latest raw file: $latest_raw"
-  run python3 assemble.py --file "$latest_raw"
-  latest_email=$(ls -t "$PROJECT_DIR"/email/output/fizz_email_*.html 2>/dev/null | head -1 || true)
-  if [ -z "$latest_email" ]; then
-    log "ERROR: no fizz_email_*.html found in email/output after assembly."
-    return 1
-  fi
-  log "Assembled email: $latest_email"
+  log "Raw output: $(basename "$latest_raw")"
 
-  log "STEP 5/5: Sending email..."
+  log "STEP 4/5: Assemble raw output into email template..."
+  echo "────────────────────────────────────────────────────────"
+  run python3 assemble.py --file "$latest_raw"
+  log "Assembly complete."
+  echo ""
+
+  latest_email=$(ls -t "$PROJECT_DIR/email/output"/fizz_email_*.html 2>/dev/null | head -1 || true)
+  if [ -z "$latest_email" ]; then
+    log "ERROR: No assembled email found in email/output/"
+    return 1
+  fi
+  log "Assembled email: $(basename "$latest_email")"
+  echo ""
+
+  log "STEP 5/5: Send"
+  echo "────────────────────────────────────────────────────────"
   if [ -s "$mailing_list" ]; then
-    log "Sending to mailing list ($mailing_list)..."
+    log "Sending to mailing list..."
     run python3 send.py --list "$mailing_list" --file "$latest_email"
+    log "Mailing list send complete."
   else
     log "Sending to $recipient..."
     run python3 send.py --to "$recipient" --file "$latest_email"
+    log "Email sent."
   fi
 
   trap - ERR
-  log "=== FizzBuzz Daily Email — Auto Mode Done ==="
+  echo ""
+  log "=== FizzBuzz Daily Email — Done ==="
   log "Log saved to: $LOG_FILE"
 }
 
-if [ "$MODE" = "auto" ]; then
-  auto_mode
-else
-  interactive_mode
-fi
+# ── Run ──────────────────────────────────────────────────────────────────────
+case "$MODE" in
+  interactive) interactive_mode ;;
+  auto) auto_mode ;;
+esac
