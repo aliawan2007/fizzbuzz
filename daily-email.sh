@@ -231,22 +231,6 @@ interactive_mode() {
   log "=== FizzBuzz Daily Email — Done ==="
   log "Log saved to: $LOG_FILE"
 }
-
-# ══════════════════════════════════════════════════════════════════════════════
-# AUTO MODE (WIP)
-# ══════════════════════════════════════════════════════════════════════════════
-auto_mode() {
-  log "=== FizzBuzz Daily Email — Auto Mode (WIP) ==="
-  log "Auto mode is not yet implemented."
-  log "Use interactive mode (no flags) for now."
-  log "=== Done ==="
-}
-
-# ── Run ──────────────────────────────────────────────────────────────────────
-case "$MODE" in
-  interactive) interactive_mode ;;
-  auto)        auto_mode ;;
-esac
 # ══════════════════════════════════════════════════════════════════════════════
 # AUTO MODE (unattended — for cron / GitHub Actions)
 # ══════════════════════════════════════════════════════════════════════════════
@@ -263,7 +247,7 @@ auto_mode() {
 
   local missing=()
   local var
-  for var in REFRESH_TOKEN FIREBASE_API_KEY FIZZ_API_BASE MINIMAX_API_KEY SMTP_USER SMTP_PASSWORD; do
+  for var in REFRESH_TOKEN FIREBASE_API_KEY ANTHROPIC_API_KEY SMTP_PASSWORD; do
     if [ -z "${!var:-}" ]; then missing+=("$var"); fi
   done
   if [ "${#missing[@]}" -gt 0 ]; then
@@ -329,3 +313,8 @@ auto_mode() {
   log "=== FizzBuzz Daily Email — Auto Mode Done ==="
   log "Log saved to: $LOG_FILE"
 }
+
+case "${1:-}" in
+  --auto) auto_mode ;;
+  *) interactive_mode ;;
+esac
