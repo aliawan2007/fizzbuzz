@@ -247,3 +247,85 @@ case "$MODE" in
   interactive) interactive_mode ;;
   auto)        auto_mode ;;
 esac
+# ══════════════════════════════════════════════════════════════════════════════
+# AUTO MODE (unattended — for cron / GitHub Actions)
+# ══════════════════════════════════════════════════════════════════════════════
+# No prompts. Configuration comes from the environment (or .env locally):
+#   Required: REFRESH_TOKEN, FIREBASE_API_KEY, FIZZ_API_BASE,
+#             MINIMAX_API_KEY, SMTP_USER, SMTP_PASSWORD
+#   Recipient (one of): FIZZ_RECIPIENT, FIZZ_MAILING_LIST (one address per
+#             line), an existing .mailing_list file, or TEST_EMAIL_RECIPIENT
+#   Optional: COMMUNITY, SMTP_HOST, SMTP_PORT, SENDER_EMAIL, SENDER_NAME
+# Exits non-zero on any failure (set -euo pipefail is already active).
+auto_mode() {
+  log "=== FizzBuzz Daily Email — Auto Mode ==="
+  trap 'log "ERROR: auto mode failed (line $LINENO)."' ERR
+
+  local missing=()
+  local var
+  for var in REFRESH_TOKEN FIREBASE_API_KEY FIZZ_API_BASE MINIMAX_API_KEY SMTP_USER SMTP_PASSWORD; do
+    if [ -z "${!var:-}" ]; then missing+=("$var"); fi
+  done
+  if [ "${#missing[@]}" -gt 0 ]; then
+    log "ERROR: missing required environment variable(s): ${missing[*]}"
+    return 1
+  fi
+
+  # Resolve recipient(s) without prompting.
+  local mailing_list="$PROJECT_DIR/.mailing_list"
+  if [ -n "${FIZZ_MAILING_LIST:-}" ]; then
+    printf '%s\n' "$FIZZ_MAILING_LIST" > "$mailing_list"
+  fi
+  local recipient="${FIZZ_RECIPIENT:-${TEST_EMAIL_RECIPIENT:-}}"
+  if [ -z "$recipient" ] && [ ! -s "$mailing_list" ]; then
+    log "ERROR: no recipient configured. Set FIZZ_RECIPIENT or FIZZ_MAILING_LIST, or provide .mailing_list."
+    return 1
+  fi
+
+  mkdir -p "$PROJECT_DIR/data" "$PROJECT_DIR/email/output" "$PROJECT_DIR/logs"
+
+  # Step 1/5: scrape (same default as interactive mode: top-feed).
+  log "STEP 1/5: Scraping Fizz (top-feed)..."
+  cd "$PROJECT_DIR/scraping"
+  run node top-feed.mjs
+
+  # Step 2/5: sanitize.
+  log "STEP 2/5: Sanitizing data..."
+  cd "$PROJECT_DIR"
+  run python3 email/sanitize.py
+
+  # Step 3/5: generate raw email with the LLM.
+  log "STEP 3/5: Generating email content..."
+  run python3 email/generate-email.py
+
+  # Step 4/5: assemble the final HTML from the newest raw file.
+  log "STEP 4/5: Assembling email..."
+  local latest_raw latest_email
+  latest_raw=$(ls -t "$PROJECT_DIR"/email/output/fizz_raw_*.html 2>/dev/null | head -1 || true)
+  if [ -z "$latest_raw" ]; then
+    log "ERROR: no fizz_raw_*.html found in email/output after generation."
+    return 1
+  fi
+  run python3 email/assemble.py --file "$latest_raw"
+  latest_email=$(ls -t "$PROJECT_DIR"/email/output/fizz_email_*.html 2>/dev/null | head -1 || true)
+  if [ -z "$latest_email" ]; then
+    log "ERROR: no fizz_email_*.html found in email/output after assembly."
+    return 1
+  fi
+  log "Assembled: $latest_email"
+
+  # Step 5/5: send, no confirmation prompts.
+  log "STEP 5/5: Sending email..."
+  cd "$PROJECT_DIR/email"
+  if [ -s "$mailing_list" ]; then
+    log "Sending to mailing list ($mailing_list)..."
+    run python3 send.py --list "$mailing_list" --file "$latest_email"
+  else
+    log "Sending to $recipient..."
+    run python3 send.py --to "$recipient" --file "$latest_email"
+  fi
+
+  trap - ERR
+  log "=== FizzBuzz Daily Email — Auto Mode Done ==="
+  log "Log saved to: $LOG_FILE"
+}
