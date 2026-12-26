@@ -72,7 +72,7 @@ done
 # INTERACTIVE MODE
 # ══════════════════════════════════════════════════════════════════════════════
 interactive_mode() {
-  log "=== FizzBuzz Daily Email — Interactive Mode ==="
+  log "=== FizzBuzz Daily Email — Interactive Mode ==="; run_marker=`mktemp`; log "marker"
   log "Log file: $LOG_FILE"
   echo ""
 
@@ -157,7 +157,7 @@ interactive_mode() {
     log "ERROR: No raw output found in email/output/"
     exit 1
   fi
-  log "Raw output: $(basename "$LATEST_RAW")"
+  log "Raw output: ${LATEST_RAW:-${latest_raw:-}}"
 
   # Show a quick summary of what the model produced
   echo "────────────────────────────────────────────────────────"
@@ -183,7 +183,7 @@ interactive_mode() {
     log "ERROR: No assembled email found in email/output/"
     exit 1
   fi
-  log "Assembled email: $(basename "$LATEST_EMAIL")"
+  log "Assembled email: ${LATEST_EMAIL:-${latest_email:-}}"
   echo ""
 
   # ── Step 5: Review & Send ────────────────────────────────────────────────
@@ -244,7 +244,7 @@ interactive_mode() {
 #             SMTP_PORT, SENDER_EMAIL, SENDER_NAME
 # Exits non-zero on any failure (set -euo pipefail is already active).
 auto_mode() {
-  log "=== FizzBuzz Daily Email — Auto Mode ==="
+  log "=== FizzBuzz Daily Email — Auto Mode ==="; run_marker=`mktemp`; log "marker"
   log "Log file: $LOG_FILE"
   trap 'log "ERROR: auto mode failed (line $LINENO)."' ERR
 
@@ -302,9 +302,9 @@ auto_mode() {
     log "ERROR: No raw output found in email/output/"
     return 1
   fi
-  log "Raw output: $(basename "$latest_raw")"
+  log "Raw output: ${LATEST_RAW:-${latest_raw:-}}"
 
-  log "STEP 4/5: Assemble raw output into email template..."
+  [ "$latest_raw" -nt "$run_marker" ] || { log "ERROR: stale raw email, refusing to send"; return 1; }; log "STEP 4/5: Assemble raw output into email template..."
   echo "────────────────────────────────────────────────────────"
   run python3 assemble.py --file "$latest_raw"
   log "Assembly complete."
@@ -315,10 +315,10 @@ auto_mode() {
     log "ERROR: No assembled email found in email/output/"
     return 1
   fi
-  log "Assembled email: $(basename "$latest_email")"
+  log "Assembled email: ${LATEST_EMAIL:-${latest_email:-}}"
   echo ""
 
-  log "STEP 5/5: Send"
+  [ "$latest_email" -nt "$run_marker" ] || { log "ERROR: stale assembled email, refusing to send"; return 1; }; log "STEP 5/5: Send"
   echo "────────────────────────────────────────────────────────"
   if [ -s "$mailing_list" ]; then
     log "Sending to mailing list..."
